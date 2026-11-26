@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>采样旁路 · 投递台</title>
+  <link rel="stylesheet" href="/styles.css"/>
+  <script src="/common.js"></script>
+</head>
+<body>
+<header class="顶栏">
+    <div class="牌">投递台</div>
+    <nav>
+      <a href="/">投递台</a>
+      <a href="/端点名册.html">端点名册</a>
+      <a href="/事件队列.html">事件队列</a>
+      <a href="/投递流水.html">投递流水</a>
+      <a href="/采样旁路.html" class="亮">采样旁路</a>
+      <a href="/死信匣.html">死信匣</a>
+      <a href="/签名规.html">签名规</a>
+      <a href="/投递互证.html">投递互证</a>
+      <a href="/事件详情.html">事件详情</a>
+    </nav>
+    <button class="按钮 次" type="button" onclick="fetch('/api/登出',{method:'POST'}).then(()=>location.href='/login')">退出</button>
+  </header>
+  <main class="主区">
+    <header class="页头">
+      <h1>采样旁路</h1>
+      <p>一成投递抄本只供抽看；影子不是正式成功。页面写采样旁路，主状态未加成功。</p>
+    </header>
+
+<section class="卷">
+  <div class="指标" id="采样指标"></div>
+  <p class="说明" id="口径说明">采样比例：—；主成功计数：—。主状态未加成功。</p>
+  <p class="说明">关闭采样不删历史；旁路行继续可打开，只是不再新增抄本。关掉采样之后，旁路历史还要能打开。</p>
+  <p class="说明"><strong>骨签：采样不得让主状态多记成功。</strong></p>
+</section>
+
+<section class="卷">
+  <label>事件号</label><input id="事件号" placeholder="EVT-..."/>
+  <button class="按钮" type="button" id="单抽钮">抄到采样旁路</button>
+  <button class="按钮" type="button" id="双抽钮">并发双抽同一笔</button>
+  <button class="按钮 次" type="button" id="开关钮">关闭采样</button>
+  <button class="按钮 次" type="button" id="刷新钮">刷新历史</button>
+  <p class="消息" id="消息"></p>
+</section>
+
+<section class="卷">
+  <h2>旁路账册（只读归档）</h2>
+  <div class="表绕"><table><thead><tr>
+    <th>采样号</th><th>事件号</th><th>正式尝试号</th><th>端点键</th><th>影子状态</th><th>轨道</th><th>比例</th><th>采样时</th>
+  </tr></thead><tbody id="旁路表"></tbody></table></div>
+</section>
+
+  </main>
+
+<script>
+let 当前配置 = null;
+
+async function 刷卡片() {
+  const [o, cfg] = await Promise.all([
+    投递台.getJSON('/api/概览'),
+    投递台.getJSON('/api/sample-bp/config'),
+  ]);
+  当前配置 = cfg;
+  const box = document.getElementById('采样指标');
+  const cards = [
+    ['抽到的比例', cfg.比例文本 || '10%', '采样比例'],
+    ['主计数（主成功计数）', o.主成功数 ?? o.已投递 ?? 0, '主状态事件口径'],
+    ['旁路行数', o.采样旁路数 ?? 0, '只读影子'],
+    ['影子成功', o.采样影子成功数 ?? 0, '不计入正式成功'],
+  ];
+  box.innerHTML = cards.map(([k, v, hint]) =>
+    '<div class="卡"><small>' + 投递台.安全文本(k) + '</small><b>' + 投递台.安全文本(v) +
+    '</b><em>' + 投递台.安全文本(hint) + '</em></div>'
+  ).join('');
+  document.getElementById('口径说明').textContent =
+    '采样比例：' + (cfg.比例文本 || '10%') +
+    '；主计数（主成功计数）：' + (o.主成功数 ?? o.已投递 ?? 0) +
+    '。主状态未加成功；旁路影子不计入正式成功。';
+  document.getElementById('开关钮').textContent = cfg.启用 ? '关闭采样' : '开启采样';
+}
+
+async function 刷历史() {
+  const id = document.getElementById('事件号').value.trim();
+  const url = '/api/sample-bp' + (id ? '?事件号=' + encodeURIComponent(id) : '');
+  const rows = await 投递台.getJSON(url);
+  const tb = document.getElementById('旁路表');
+  tb.innerHTML = '';
+  for (const r of rows) {
+    const tr = 投递台.行(
+      '<td>' + 投递台.安全文本(r.采样号) + '</td>' +
+      '<td>' + 投递台.安全文本(r.事件号) + '</td>' +
+      '<td>' + 投递台.安全文本(r.尝试号) + '</td>' +
+      '<td>' + 投递台.安全文本(r.端点键) + '</td>' +
+      '<td></td><td></td><td>' + 投递台.安全文本(r.比例文本) + '</td>' +
+      '<td>' + 投递台.安全文本(r.采样时) + '</td>'
+    );
+    tr.children[4].appendChild(投递台.徽章('影子·' + (r.状态 || '成功')));
+    tr.children[5].appendChild(投递台.徽章(r.轨道 || '采样旁路'));
+    tb.appendChild(tr);
+  }
+}
+
+async function 抽样一次() {
+  const id = document.getElementById('事件号').value.trim();
+  return 投递台.postJSON('/api/sample-bp', {事件号: id});
+}
+
+document.getElementById('单抽钮').onclick = async () => {
+  try {
+    const r = await 抽样一次();
+    document.getElementById('消息').textContent = JSON.stringify(r);
+    await Promise.all([刷卡片(), 刷历史()]);
+  } catch (e) { document.getElementById('消息').textContent = e.message; }
+};
+
+document.getElementById('双抽钮').onclick = async () => {
+  try {
+    const [a, b] = await Promise.all([抽样一次(), 抽样一次()]);
+    document.getElementById('消息').textContent =
+      '并发双抽完成：' + a.采样号 + ' / ' + b.采样号 + '；主状态未加成功。';
+    await Promise.all([刷卡片(), 刷历史()]);
+  } catch (e) { document.getElementById('消息').textContent = e.message; }
+};
+
+document.getElementById('开关钮').onclick = async () => {
+  try {
+    const next = !(当前配置 && 当前配置.启用);
+    await 投递台.postJSON('/api/sample-bp/config', {启用: next});
+    await 刷卡片();
+  } catch (e) { document.getElementById('消息').textContent = e.message; }
+};
+
+document.getElementById('刷新钮').onclick = () => 刷历史();
+(async () => {
+  const params = new URLSearchParams(location.search);
+  if (params.get('事件号') || params.get('eid')) {
+    document.getElementById('事件号').value = params.get('事件号') || params.get('eid');
+  }
+  await 刷卡片();
+  await 刷历史();
+})();
+</script>
+</body>
+</html>

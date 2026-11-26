@@ -4,7 +4,7 @@ from pathlib import Path
 from flask import Flask, jsonify, redirect, request, send_from_directory
 
 from app import seed
-from app.services import 会话, 入队, 投递, 死信, 重试, 互证, 端点, 夹具, 说明, 签名目录
+from app.services import 会话, 入队, 投递, 死信, 重试, 互证, 端点, 夹具, 说明, 签名目录, sample_bp
 
 _STATIC = Path(__file__).resolve().parent / "static"
 
@@ -90,16 +90,87 @@ def create_app() -> Flask:
             return jsonify({"错误": str(e)}), 400
 
     @app.get("/api/投递")
+    @app.get("/api/deliveries")
+    @app.get("/api/delivery")
     def api_投递列表():
         return jsonify(签名目录.投递列表())
 
     @app.post("/api/投递")
+    @app.post("/api/deliver")
+    @app.post("/api/delivery")
+    @app.post("/api/deliveries")
     def api_投递():
         body = request.get_json(force=True, silent=True) or {}
+        eid = body.get("事件号") or body.get("eid") or body.get("event_id")
+        if not eid:
+            return jsonify({"错误": "缺少事件号"}), 400
         try:
-            return jsonify(投递.投递一次(body["事件号"], bool(body.get("强制失败"))))
+            return jsonify(投递.投递一次(
+                eid,
+                bool(body.get("强制失败") or body.get("force_fail") or body.get("forced_failure")),
+                采样=body.get("采样", body.get("sample")),
+                强制采样=bool(body.get("强制采样") or body.get("抽样") or body.get("force_sample")),
+                采样键=body.get("采样键") or body.get("sample_key"),
+                采样比例=body.get("采样比例") or body.get("sample_rate"),
+            ))
         except (KeyError, ValueError) as e:
             return jsonify({"错误": str(e)}), 400
+
+    @app.get("/api/sample-bp")
+    @app.get("/api/sample_bp")
+    @app.get("/api/sampling")
+    @app.get("/api/采样旁路")
+    @app.get("/api/采样")
+    @app.get("/api/抽样")
+    def api_采样旁路列表():
+        eid = request.args.get("事件号") or request.args.get("eid") or request.args.get("event_id")
+        return jsonify(sample_bp.采样列表(eid))
+
+    @app.get("/api/sample-bp/<eid>")
+    def api_采样旁路一条(eid):
+        rows = sample_bp.采样列表(eid, limit=1)
+        if not rows:
+            return jsonify({"错误": "无此采样旁路行"}), 404
+        return jsonify(rows[0])
+
+    @app.post("/api/sample-bp")
+    @app.post("/api/sample_bp")
+    @app.post("/api/sampling")
+    @app.post("/api/采样旁路")
+    @app.post("/api/采样")
+    @app.post("/api/抽样")
+    def api_采样旁路抄写():
+        body = request.get_json(force=True, silent=True) or {}
+        eid = body.get("事件号") or body.get("eid") or body.get("event_id") or request.args.get("事件号")
+        try:
+            return jsonify(sample_bp.采样一次(
+                eid,
+                采样键=body.get("采样键") or body.get("sample_key"),
+            ))
+        except (KeyError, ValueError, TypeError) as e:
+            return jsonify({"错误": str(e)}), 400
+
+    @app.post("/api/sample-bp/run")
+    @app.post("/api/sample_bp/run")
+    @app.post("/api/sampling/run")
+    @app.post("/api/采样/跑")
+    @app.post("/api/采样旁路/跑")
+    def api_采样旁路跑一批():
+        body = request.get_json(force=True, silent=True) or {}
+        try:
+            return jsonify(sample_bp.跑一批(body))
+        except (ValueError, TypeError) as e:
+            return jsonify({"错误": str(e)}), 400
+
+    @app.route("/api/sample-bp/config", methods=["GET", "POST", "PUT", "PATCH"])
+    @app.route("/api/sample_bp/config", methods=["GET", "POST", "PUT", "PATCH"])
+    @app.route("/api/sampling/config", methods=["GET", "POST", "PUT", "PATCH"])
+    @app.route("/api/采样配置", methods=["GET", "POST", "PUT", "PATCH"])
+    def api_采样配置():
+        if request.method == "GET":
+            return jsonify(sample_bp.配置())
+        body = request.get_json(force=True, silent=True) or {}
+        return jsonify(sample_bp.改配置(body))
 
     @app.post("/api/投递/批量重试")
     def api_批量重试():

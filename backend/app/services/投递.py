@@ -1,10 +1,11 @@
 from __future__ import annotations
 import hashlib
 import hmac
+import sqlite3
 import uuid
 from app.db import 连接
 from app.services.时间 import 此刻
-from app.services import 签名目录
+from app.services import 签名目录, sample_bp
 
 
 def _签名(密钥版本: str, 事件号: str, 摘要: str) -> str:
@@ -13,12 +14,39 @@ def _签名(密钥版本: str, 事件号: str, 摘要: str) -> str:
     return hmac.new(key, raw, hashlib.sha256).hexdigest()[:24]
 
 
-def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
-    """对事件执行一次签名投递。本地模拟：默认成功；强制失败或端点停用则记失败。"""
+def 投递一次(
+    事件号: str,
+    强制失败: bool = False,
+    采样: bool | None = None,
+    强制采样: bool = False,
+    采样键: str | None = None,
+    **_别名,
+) -> dict:
+    """对事件执行一次签名投递。本地模拟：默认成功；强制失败或端点停用则记失败。
+
+    采样只把同一结果抄写到独立的 ``采样旁路`` 表；主状态成功仍只由
+    ``事件.状态='已投递'`` 和正式 ``投递尝试`` 表达一次。
+    """
     t = 此刻()
     尝试号 = f"TRY-{uuid.uuid4().hex[:10]}"
+    规 = 签名目录.签名规()
+    最大 = int(规.get("最大重试") or 3)
+    采样配置 = sample_bp.配置()
+    要采样 = sample_bp.决定(
+        {
+            "采样": 采样,
+            "强制采样": 强制采样,
+            "采样键": 采样键 or _别名.get("sample_key"),
+            "采样比例": _别名.get("采样比例") or _别名.get("sample_rate"),
+        },
+        事件号,
+    )
+
     conn = 连接()
     try:
+        # 立即拿写锁，把“检查状态→写正式尝试→改主状态”串行化，
+        # 避免两路并发都读到待投而双记成功。
+        conn.execute("BEGIN IMMEDIATE")
         ev = conn.execute("SELECT * FROM 事件 WHERE 事件号=?", (事件号,)).fetchone()
         if not ev:
             raise ValueError("无此事件")
@@ -29,8 +57,6 @@ def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
             raise ValueError("端点缺失")
         if int(ep["启用"]) != 1:
             raise ValueError("端点停用")
-        规 = 签名目录.签名规()
-        最大 = int(规.get("最大重试") or 3)
         sig = _签名(ep["密钥版本"], 事件号, ev["载荷摘要"])
         失败次数 = conn.execute(
             "SELECT COUNT(*) AS c FROM 投递尝试 WHERE 事件号=? AND 状态='失败'", (事件号,)
@@ -41,17 +67,68 @@ def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
             成功 = False
         if 成功:
             conn.execute(
-                "INSERT INTO 投递尝试(尝试号,事件号,端点键,签名摘要,状态,响应码,说明,投递时) VALUES (?,?,?,?,?,?,?,?)",
+                """
+                INSERT INTO 投递尝试(
+                  尝试号,事件号,端点键,签名摘要,状态,响应码,说明,投递时,轨道,是否影子
+                ) VALUES (?,?,?,?,?,?,?,?, '正式',0)
+                """,
                 (尝试号, 事件号, ev["端点键"], sig, "成功", 200, "投递成功", t),
             )
             conn.execute("UPDATE 事件 SET 状态=?, 更新时=? WHERE 事件号=?", ("已投递", t, 事件号))
             conn.execute("INSERT INTO 操作留痕(时刻,操作,事件号,详情) VALUES (?,?,?,?)",
                          (t, "投递成功", 事件号, 尝试号))
+
+            采样结果: dict | None = None
+            if 要采样:
+                采样结果 = sample_bp.抄录成功(
+                    conn,
+                    事件号=事件号,
+                    尝试号=尝试号,
+                    端点键=ev["端点键"],
+                    签名摘要=sig,
+                    投递时=t,
+                    采样键=采样键 or _别名.get("sample_key") or "",
+                    来源="投递",
+                    rate=采样配置["比例"],
+                )
+
             conn.commit()
-            return {"尝试号": 尝试号, "状态": "成功", "事件状态": "已投递", "签名摘要": sig}
+            主成功数 = conn.execute(
+                "SELECT COUNT(*) AS c FROM 事件 WHERE 状态='已投递'"
+            ).fetchone()["c"]
+            if 采样结果 is None:
+                采样结果 = {
+                    "已抄录": False,
+                    "轨道": "采样旁路",
+                    "启用": 采样配置["启用"],
+                    "比例文本": 采样配置["比例文本"],
+                    "提示": sample_bp.主状态提示,
+                    "主状态未加成功": True,
+                }
+            else:
+                # 提交后不再向外暴露可能过期的连接内状态；提示语固定。
+                采样结果["提示"] = sample_bp.主状态提示
+                采样结果["主状态未加成功"] = True
+            return {
+                "尝试号": 尝试号,
+                "状态": "成功",
+                "事件状态": "已投递",
+                "签名摘要": sig,
+                "采样": 采样结果,
+                "sample": 采样结果,
+                "sample_bp": 采样结果,
+                "是否采样": bool(采样结果.get("已抄录")),
+                "主成功数": 主成功数,
+                "主状态成功数": 主成功数,
+                "main_success_count": 主成功数,
+            }
         # 失败
         conn.execute(
-            "INSERT INTO 投递尝试(尝试号,事件号,端点键,签名摘要,状态,响应码,说明,投递时) VALUES (?,?,?,?,?,?,?,?)",
+            """
+            INSERT INTO 投递尝试(
+              尝试号,事件号,端点键,签名摘要,状态,响应码,说明,投递时,轨道,是否影子
+            ) VALUES (?,?,?,?,?,?,?,?, '正式',0)
+            """,
             (尝试号, 事件号, ev["端点键"], sig, "失败", 500, "投递失败", t),
         )
         新失败 = 失败次数 + 1
@@ -71,5 +148,12 @@ def 投递一次(事件号: str, 强制失败: bool = False) -> dict:
                      (t, "投递失败", 事件号, f"失败{新失败}/{最大}"))
         conn.commit()
         return {"尝试号": 尝试号, "状态": "失败", "事件状态": 事件状态, "失败次数": 新失败, "签名摘要": sig}
+    except sqlite3.IntegrityError as e:
+        conn.rollback()
+        # 部分唯一索引兜底：并发输家不得冒出 500，更不能再补一笔成功。
+        raise ValueError("事件已有正式成功，并发投递已收口") from e
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()

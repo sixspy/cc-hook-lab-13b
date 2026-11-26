@@ -15,6 +15,7 @@
       <a href="/端点名册.html">端点名册</a>
       <a href="/事件队列.html">事件队列</a>
       <a href="/投递流水.html">投递流水</a>
+      <a href="/采样旁路.html">采样旁路</a>
       <a href="/死信匣.html">死信匣</a>
       <a href="/签名规.html">签名规</a>
       <a href="/投递互证.html">投递互证</a>
@@ -25,24 +26,95 @@
   <main class="主区">
     <header class="页头">
       <h1>事件详情</h1>
-      <p>Webhook 投递控制台 · 应用开发全栈 · 非工单客服</p>
+      <p>单笔事件命运流水：正式成功与采样旁路影子分开展示。</p>
     </header>
 
 <section class="卷">
   <label>事件号</label><input id="事件号"/>
   <button class="按钮" type="button" id="查">查询</button>
+  <p class="消息" id="消息"></p>
+</section>
+
+<section class="卷" id="主状态卡">
+  <h2>主状态 / 正式成功</h2>
+  <p id="主状态文案">尚未查询。</p>
+  <div class="表绕"><table><thead><tr><th>尝试号</th><th>端点键</th><th>签名摘要</th><th>正式状态</th><th>响应码</th><th>投递时</th></tr></thead><tbody id="正式尝试表"></tbody></table></div>
+</section>
+
+<section class="卷" id="旁路卡">
+  <h2>采样旁路（影子，不计正式成功）</h2>
+  <p>这里只放抄本。页面写采样旁路，主状态未加成功。</p>
+  <div class="表绕"><table><thead><tr><th>采样号</th><th>引用尝试号</th><th>端点键</th><th>影子状态</th><th>轨道</th><th>比例</th><th>采样时</th></tr></thead><tbody id="采样旁路表"></tbody></table></div>
+</section>
+
+<section class="卷">
+  <h2>原始读模型</h2>
   <pre id="出" class="说明"></pre>
 </section>
 
   </main>
 
 <script>
-document.getElementById('查').onclick = async () => {
+function 填正式尝试(rows) {
+  const tb = document.getElementById('正式尝试表');
+  tb.innerHTML = '';
+  for (const r of rows || []) {
+    const tr = 投递台.行(
+      '<td>'+投递台.安全文本(r.尝试号)+'</td>' +
+      '<td>'+投递台.安全文本(r.端点键)+'</td>' +
+      '<td>'+投递台.安全文本(r.签名摘要)+'</td>' +
+      '<td></td><td>'+投递台.安全文本(r.响应码)+'</td>' +
+      '<td>'+投递台.安全文本(r.投递时)+'</td>'
+    );
+    tr.children[3].appendChild(投递台.徽章('正式·' + (r.状态 || '—')));
+    tb.appendChild(tr);
+  }
+}
+
+function 填采样旁路(rows) {
+  const tb = document.getElementById('采样旁路表');
+  tb.innerHTML = '';
+  for (const r of rows || []) {
+    const tr = 投递台.行(
+      '<td><a href="/采样旁路.html?事件号='+encodeURIComponent(r.事件号)+'">'+投递台.安全文本(r.采样号)+'</a></td>' +
+      '<td>'+投递台.安全文本(r.尝试号)+'</td>' +
+      '<td>'+投递台.安全文本(r.端点键)+'</td>' +
+      '<td></td><td></td><td>'+投递台.安全文本(r.比例文本)+'</td>' +
+      '<td>'+投递台.安全文本(r.采样时)+'</td>'
+    );
+    tr.children[3].appendChild(投递台.徽章('影子·' + (r.状态 || '成功')));
+    tr.children[4].appendChild(投递台.徽章(r.轨道 || '采样旁路'));
+    tb.appendChild(tr);
+  }
+}
+
+async function 查询() {
+  const id = document.getElementById('事件号').value.trim();
+  const 消息 = document.getElementById('消息');
+  消息.textContent = '';
   try {
-    const id = document.getElementById('事件号').value;
-    document.getElementById('出').textContent = JSON.stringify(await 投递台.getJSON('/api/事件/'+encodeURIComponent(id)), null, 2);
-  } catch (e) { document.getElementById('出').textContent = e.message; }
-};
+    const data = await 投递台.getJSON('/api/事件/' + encodeURIComponent(id));
+    document.getElementById('出').textContent = JSON.stringify(data, null, 2);
+    document.getElementById('主状态文案').textContent =
+      '事件 ' + data.事件号 + ' 主状态：' + data.状态 +
+      '；正式成功=' + (data.正式成功 ? '是' : '否') +
+      '；采样旁路 ' + (data.采样旁路 || []).length + ' 笔，均不增加主计数。';
+    填正式尝试(data.尝试);
+    填采样旁路(data.采样旁路);
+  } catch (e) {
+    消息.textContent = e.message;
+    document.getElementById('出').textContent = '';
+  }
+}
+document.getElementById('查').onclick = 查询;
+(async () => {
+  const params = new URLSearchParams(location.search);
+  const id = params.get('事件号') || params.get('eid') || '';
+  if (id) {
+    document.getElementById('事件号').value = id;
+    await 查询();
+  }
+})();
 </script>
 
 </body>

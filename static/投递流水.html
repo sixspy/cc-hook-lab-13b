@@ -15,6 +15,7 @@
       <a href="/端点名册.html">端点名册</a>
       <a href="/事件队列.html">事件队列</a>
       <a href="/投递流水.html" class="亮">投递流水</a>
+      <a href="/采样旁路.html">采样旁路</a>
       <a href="/死信匣.html">死信匣</a>
       <a href="/签名规.html">签名规</a>
       <a href="/投递互证.html">投递互证</a>
@@ -25,37 +26,81 @@
   <main class="主区">
     <header class="页头">
       <h1>投递流水</h1>
-      <p>Webhook 投递控制台 · 应用开发全栈 · 非工单客服</p>
+      <p>正式流水与采样旁路两轨展示；影子成功不增加主状态成功数。</p>
     </header>
 
+<section class="卷" id="采样卡">
+  <h2>采样旁路</h2>
+  <p class="说明" id="采样口径">采样比例：10%；主成功计数：—。页面写采样旁路，主状态未加成功。</p>
+</section>
 <section class="卷">
   <label>事件号</label><input id="事件号" placeholder="EVT-..."/>
   <label><input type="checkbox" id="强制失败"/> 强制失败（测死信）</label>
+  <label><input type="checkbox" id="强制采样"/> 强制抄样（仍走一成口径卡片）</label>
   <p class="消息" id="消息"></p>
   <button class="按钮" type="button" id="投递钮">签名投递一次</button>
+  <button class="按钮" type="button" id="并发投递钮">并发双请求投同一笔</button>
   <button class="按钮 次" type="button" id="批量钮">批量重试待投</button>
 </section>
-<section class="卷"><div class="表绕"><table><thead><tr><th>尝试号</th><th>事件号</th><th>端点键</th><th>签名摘要</th><th>状态</th><th>响应码</th></tr></thead><tbody id="表"></tbody></table></div></section>
+<section class="卷"><h2>正式投递流水（主读集合）</h2><div class="表绕"><table><thead><tr><th>尝试号</th><th>事件号</th><th>端点键</th><th>签名摘要</th><th>正式状态</th><th>轨道</th><th>响应码</th></tr></thead><tbody id="表"></tbody></table></div></section>
+<section class="卷"><h2>采样旁路流水（只读影子）</h2><div class="表绕"><table><thead><tr><th>采样号</th><th>事件号</th><th>引用尝试号</th><th>端点键</th><th>影子状态</th><th>比例</th><th>采样时</th></tr></thead><tbody id="采样表"></tbody></table></div></section>
 
   </main>
 
 <script>
+async function 刷卡片() {
+  const o = await 投递台.getJSON('/api/概览');
+  document.getElementById('采样口径').textContent =
+    '采样比例：' + (o.采样比例文本 || '10%') +
+    '；主计数（主成功计数）：' + (o.主成功数 ?? o.已投递 ?? 0) +
+    '；旁路影子：' + (o.采样旁路数 ?? 0) +
+    '。页面写采样旁路，主状态未加成功。';
+}
+
 async function 刷表() {
-  const rows = await 投递台.getJSON('/api/投递');
+  const [rows, samples] = await Promise.all([
+    投递台.getJSON('/api/投递'),
+    投递台.getJSON('/api/sample-bp'),
+  ]);
   const tb = document.getElementById('表'); tb.innerHTML='';
   for (const r of rows) {
-    const tr = 投递台.行('<td>'+投递台.安全文本(r.尝试号)+'</td><td>'+投递台.安全文本(r.事件号)+'</td><td>'+投递台.安全文本(r.端点键)+'</td><td>'+投递台.安全文本(r.签名摘要)+'</td><td></td><td>'+投递台.安全文本(r.响应码)+'</td>');
-    tr.children[4].appendChild(投递台.徽章(r.状态)); tb.appendChild(tr);
+    const tr = 投递台.行('<td>'+投递台.安全文本(r.尝试号)+'</td><td><a href="/事件详情.html?事件号='+encodeURIComponent(r.事件号)+'">'+投递台.安全文本(r.事件号)+'</a></td><td>'+投递台.安全文本(r.端点键)+'</td><td>'+投递台.安全文本(r.签名摘要)+'</td><td></td><td></td><td>'+投递台.安全文本(r.响应码)+'</td>');
+    tr.children[4].appendChild(投递台.徽章('正式·'+r.状态));
+    tr.children[5].appendChild(投递台.徽章(r.轨道 || '正式'));
+    tb.appendChild(tr);
   }
+  const stb = document.getElementById('采样表'); stb.innerHTML='';
+  for (const r of samples) {
+    const tr = 投递台.行('<td><a href="/采样旁路.html?事件号='+encodeURIComponent(r.事件号)+'">'+投递台.安全文本(r.采样号)+'</a></td><td>'+投递台.安全文本(r.事件号)+'</td><td>'+投递台.安全文本(r.尝试号)+'</td><td>'+投递台.安全文本(r.端点键)+'</td><td></td><td>'+投递台.安全文本(r.比例文本)+'</td><td>'+投递台.安全文本(r.采样时)+'</td>');
+    tr.children[4].appendChild(投递台.徽章('影子·'+r.状态));
+    stb.appendChild(tr);
+  }
+  await 刷卡片();
+}
+function 投递body() {
+  return {
+    事件号: document.getElementById('事件号').value,
+    强制失败: document.getElementById('强制失败').checked,
+    强制采样: document.getElementById('强制采样').checked,
+  };
 }
 document.getElementById('投递钮').onclick = async () => {
   const 消息 = document.getElementById('消息');
   try {
-    const rep = await 投递台.postJSON('/api/投递', {
-      事件号: document.getElementById('事件号').value,
-      强制失败: document.getElementById('强制失败').checked,
-    });
+    const rep = await 投递台.postJSON('/api/投递', 投递body());
     消息.textContent = JSON.stringify(rep);
+    await 刷表();
+  } catch (e) { 消息.textContent = e.message; }
+};
+document.getElementById('并发投递钮').onclick = async () => {
+  const 消息 = document.getElementById('消息');
+  const body = 投递body();
+  try {
+    const rs = await Promise.allSettled([
+      投递台.postJSON('/api/投递', body),
+      投递台.postJSON('/api/投递', body),
+    ]);
+    消息.textContent = '并发双请求完成：' + rs.map((x) => x.status).join(' / ') + '；联查旁路行与主计数，影子不进正式成功。';
     await 刷表();
   } catch (e) { 消息.textContent = e.message; }
 };

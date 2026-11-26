@@ -33,17 +33,37 @@ def 概览() -> dict:
     try:
         def c(sql):
             return conn.execute(sql).fetchone()[0]
+        try:
+            from app.services import sample_bp
+            sample_stats = sample_bp.统计(conn)
+            sample_cfg = sample_bp.配置()
+        except Exception:
+            # 读模型不应因旁路表尚未迁移而拖垮主看板。
+            sample_stats = {}
+            sample_cfg = {}
+        已投递 = c("SELECT COUNT(*) FROM 事件 WHERE 状态='已投递'")
         return {
             "端点数": c("SELECT COUNT(*) FROM 投递端点"),
             "启用端点": c("SELECT COUNT(*) FROM 投递端点 WHERE 启用=1"),
             "事件总数": c("SELECT COUNT(*) FROM 事件"),
             "待投": c("SELECT COUNT(*) FROM 事件 WHERE 状态='待投'"),
             "投递中": c("SELECT COUNT(*) FROM 事件 WHERE 状态='投递中'"),
-            "已投递": c("SELECT COUNT(*) FROM 事件 WHERE 状态='已投递'"),
+            "已投递": 已投递,
+            "主成功数": 已投递,
+            "主状态成功数": 已投递,
+            "main_success_count": 已投递,
+            "正式成功数": 已投递,
             "死信": c("SELECT COUNT(*) FROM 事件 WHERE 状态='死信'"),
             "尝试数": c("SELECT COUNT(*) FROM 投递尝试"),
+            "正式尝试数": c("SELECT COUNT(*) FROM 投递尝试 WHERE COALESCE(是否影子,0)=0"),
             "死信匣": c("SELECT COUNT(*) FROM 死信 WHERE 状态='待处置'"),
             "签名规": 签名规(),
+            **sample_stats,
+            "采样启用": sample_cfg.get("启用", True),
+            "采样比例": sample_cfg.get("比例", 0.1),
+            "采样比例文本": sample_cfg.get("比例文本", "10%"),
+            "骨签": "采样不得让主状态多记成功",
+            "采样提示": sample_bp.主状态提示 if sample_cfg else "采样旁路影子不计入主状态成功",
         }
     finally:
         conn.close()
@@ -65,8 +85,15 @@ def 事件一条(事件号: str) -> dict | None:
             return None
         d = dict(row)
         d["尝试"] = [dict(x) for x in conn.execute(
-            "SELECT * FROM 投递尝试 WHERE 事件号=? ORDER BY 投递时 DESC", (事件号,)
+            "SELECT *, '正式' AS 读轨道, 0 AS 读影子 FROM 投递尝试 WHERE 事件号=? ORDER BY 投递时 DESC", (事件号,)
         ).fetchall()]
+        try:
+            d["采样旁路"] = [dict(x) for x in conn.execute(
+                "SELECT * FROM 采样旁路 WHERE 事件号=? ORDER BY 采样时 DESC", (事件号,)
+            ).fetchall()]
+        except Exception:
+            d["采样旁路"] = []
+        d["正式成功"] = any(x.get("状态") == "成功" for x in d["尝试"])
         dl = conn.execute("SELECT * FROM 死信 WHERE 事件号=?", (事件号,)).fetchone()
         d["死信"] = dict(dl) if dl else None
         return d
